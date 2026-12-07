@@ -236,6 +236,8 @@ pub async fn create_tcp_connection(
         }
     }
 
+    #[cfg(all(windows, feature = "bidi-support"))]
+    crate::bidi_support::relay_status(None);
     #[cfg(target_os = "macos")]
     {
         use std::process::Command;
@@ -424,8 +426,6 @@ async fn create_relay_connection_(
     });
     stream.send(&msg_out).await?;
     create_tcp_connection(server, stream, peer_addr, secure, meta).await?;
-    #[cfg(all(windows, feature = "bidi-support"))]
-    crate::bidi_support::relay_status(None);
     Ok(())
 }
 

@@ -9,14 +9,13 @@ use std::{
     ptr,
 };
 use winapi::{
-    shared::guiddef::GUID,
+    shared::{guiddef::GUID, sddl::ConvertStringSecurityDescriptorToSecurityDescriptorW},
     um::{
         combaseapi::CoCreateGuid,
         fileapi::CreateDirectoryW,
         handleapi::CloseHandle,
         minwinbase::SECURITY_ATTRIBUTES,
         processthreadsapi::{GetCurrentProcess, OpenProcessToken},
-        sddl::ConvertStringSecurityDescriptorToSecurityDescriptorW,
         securitybaseapi::GetTokenInformation,
         sysinfoapi::GetWindowsDirectoryW,
         winbase::LocalFree,
@@ -27,7 +26,7 @@ use winapi::{
 
 const UAC_RESTART: &str = "--bidi-elevation-restart";
 
-pub(crate) fn launch(args: &[String]) -> Result<(), String> {
+pub(crate) fn launch(args: &[String]) -> Result<std::process::ExitStatus, String> {
     let elevated =
         is_elevated().map_err(|e| format!("Windows 토큰 상태를 읽지 못했습니다. {e}"))?;
     match args {
@@ -46,13 +45,17 @@ pub(crate) fn launch(args: &[String]) -> Result<(), String> {
         )
     });
     match (result, cleanup) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(err), Ok(())) | (Ok(()), Err(err)) => Err(err),
+        (Ok(status), Ok(())) => Ok(status),
+        (Err(err), Ok(())) | (Ok(_), Err(err)) => Err(err),
         (Err(err), Err(cleanup)) => Err(format!("{err}\n{cleanup}")),
     }
 }
 
-fn run_staged(reader: BinaryReader, stage: &Path, args: &[String]) -> Result<(), String> {
+fn run_staged(
+    reader: BinaryReader,
+    stage: &Path,
+    args: &[String],
+) -> Result<std::process::ExitStatus, String> {
     for file in &reader.files {
         file.extract_bidi(stage)
             .map_err(|e| format!("포터블 파일을 풀지 못했습니다. {}: {e}", file.path))?;
@@ -73,7 +76,7 @@ fn run_staged(reader: BinaryReader, stage: &Path, args: &[String]) -> Result<(),
         .wait()
         .map_err(|e| format!("원격지원 창 종료 확인에 실패했습니다. {e}"))?;
     if status.success() || status.code() == Some(66) {
-        Ok(())
+        Ok(status)
     } else {
         Err(format!("원격지원 창이 비정상 종료됐습니다. {status}"))
     }

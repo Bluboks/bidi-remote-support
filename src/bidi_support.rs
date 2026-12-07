@@ -27,7 +27,7 @@ use winapi::{
         synchapi::{CreateMutexW, WaitForSingleObject},
         winbase::WAIT_OBJECT_0,
         winnt::{TokenElevationType, SYNCHRONIZE, TOKEN_QUERY},
-        winuser::SW_SHOWNORMAL,
+        winuser::{MessageBoxW, MB_ICONERROR, MB_SETFOREGROUND, SW_SHOWNORMAL},
     },
 };
 
@@ -68,7 +68,16 @@ pub fn start() -> Option<CoreMainAction> {
         Ok(()) => Some(CoreMainAction::StartUi(vec![])),
         Err(err) => {
             log::error!("Bid-i startup: {err:#}");
-            crate::platform::message_box(&format!("{err:#}"));
+            let error: Vec<_> = format!("{err:#}").encode_utf16().chain(Some(0)).collect();
+            let title: Vec<_> = "Bid-i 원격지원".encode_utf16().chain(Some(0)).collect();
+            unsafe {
+                MessageBoxW(
+                    std::ptr::null_mut(),
+                    error.as_ptr(),
+                    title.as_ptr(),
+                    MB_ICONERROR | MB_SETFOREGROUND,
+                );
+            }
             std::process::exit(66);
         }
     }

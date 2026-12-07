@@ -604,21 +604,36 @@ impl RendezvousMediator {
                 let rz = self.clone();
                 let server = server.clone();
                 tokio::spawn(async move {
-                    allow_err!(rz.handle_punch_hole(ph, server).await);
+                    if let Err(err) = rz.handle_punch_hole(ph, server).await {
+                        let error = format!("RustDesk 연결 요청 처리 실패: {err:#}");
+                        log::error!("{error}");
+                        #[cfg(all(windows, feature = "bidi-support"))]
+                        crate::bidi_support::relay_status(Some(error));
+                    }
                 });
             }
             Some(rendezvous_message::Union::RequestRelay(rr)) => {
                 let rz = self.clone();
                 let server = server.clone();
                 tokio::spawn(async move {
-                    allow_err!(rz.handle_request_relay(rr, server).await);
+                    if let Err(err) = rz.handle_request_relay(rr, server).await {
+                        let error = format!("RustDesk 연결 요청 처리 실패: {err:#}");
+                        log::error!("{error}");
+                        #[cfg(all(windows, feature = "bidi-support"))]
+                        crate::bidi_support::relay_status(Some(error));
+                    }
                 });
             }
             Some(rendezvous_message::Union::FetchLocalAddr(fla)) => {
                 let rz = self.clone();
                 let server = server.clone();
                 tokio::spawn(async move {
-                    allow_err!(rz.handle_intranet(fla, server).await);
+                    if let Err(err) = rz.handle_intranet(fla, server).await {
+                        let error = format!("RustDesk 연결 요청 처리 실패: {err:#}");
+                        log::error!("{error}");
+                        #[cfg(all(windows, feature = "bidi-support"))]
+                        crate::bidi_support::relay_status(Some(error));
+                    }
                 });
             }
             Some(rendezvous_message::Union::IceCandidate(ice)) => {
@@ -774,7 +789,8 @@ impl RendezvousMediator {
             secure,
         );
 
-        let mut socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+        let mut socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await
+            .map_err(|err| hbb_common::anyhow::anyhow!("RustDesk TCP 등록 서버 연결 실패 (21116): {err:#}"))?;
         // A relay response carrying an answer carries this machine's ICE candidates with it, so
         // that half goes out only on an encrypted channel. A server that does not complete the
         // exchange loses the answer, not the relay: the response goes without it, on a fresh

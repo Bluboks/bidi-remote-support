@@ -287,10 +287,14 @@ fn main() -> Result<(), String> {
     }
     #[cfg(windows)]
     if option_env!("BIDI_SUPPORT") == Some("1") {
-        return bidi::launch(&args).map_err(|err| {
-            bidi::show_error(&err);
-            err
-        });
+        match bidi::launch(&args) {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+            Err(err) => {
+                bidi::show_error(&err);
+                return Err(err);
+            }
+        }
     }
     let reader = BinaryReader::new()?;
     let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");

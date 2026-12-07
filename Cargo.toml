@@ -120,6 +120,8 @@ winapi = { version = "0.3", features = [
     "synchapi",
     "memoryapi",
     "shellapi",
+    "errhandlingapi",
+    "handleapi",
     "devguid",
     "setupapi",
     "cguid",
