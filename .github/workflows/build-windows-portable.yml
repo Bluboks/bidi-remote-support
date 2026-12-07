@@ -37,7 +37,8 @@ jobs:
         shell: pwsh
         run: |
           $key = [Convert]::FromBase64String($env:RS_PUB_KEY)
-          if ($key.Length -ne 32 -or [Convert]::ToBase64String($key) -cne $env:RS_PUB_KEY) {
+          $sourceKey = (Get-Content -Raw scripts/bidi/qa-public-key.txt).Trim()
+          if ($key.Length -ne 32 -or [Convert]::ToBase64String($key) -cne $env:RS_PUB_KEY -or $sourceKey -cne $env:RS_PUB_KEY) {
             throw 'RS_PUB_KEY must be the canonical base64 Ed25519 public key'
           }
           $commit = git rev-parse "refs/tags/$env:BIDI_SOURCE_TAG^{commit}"

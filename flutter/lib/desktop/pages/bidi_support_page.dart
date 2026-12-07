@@ -70,6 +70,8 @@ class _SupportCardState extends State<_SupportCard> {
   String? _copiedId;
   bool _polling = false;
   bool _busy = false;
+  int? _notifiedRequest;
+  bool _promptOpen = false;
 
   @override
   void initState() {
@@ -96,13 +98,70 @@ class _SupportCardState extends State<_SupportCard> {
     _polling = true;
     try {
       final snapshot = jsonDecode(await bind.bidiStatus()) as Map<String, dynamic>;
-      if (mounted) setState(() => _snapshot = snapshot);
+      if (mounted) {
+        setState(() => _snapshot = snapshot);
+        final requests = snapshot['requests'] as Map<String, dynamic>;
+        if (requests.isEmpty) _notifiedRequest = null;
+        if (!_promptOpen && !_busy && requests.isNotEmpty) {
+          final entry = requests.entries.first;
+          final request = entry.value as Map<String, dynamic>;
+          final id = int.parse(entry.key);
+          if (_notifiedRequest != id && request['sent'] == false) {
+            _notifiedRequest = id;
+            unawaited(_prompt(id, request));
+          }
+        }
+      }
     } catch (error, stack) {
       if (mounted) setState(() => _snapshot = null);
       _report(error, stack);
     } finally {
       _polling = false;
     }
+  }
+
+  Future<void> _prompt(int id, Map<String, dynamic> request) async {
+    _promptOpen = true;
+    try {
+      await windowManager.restore();
+      await windowManager.show();
+      await windowManager.focus();
+      if (!mounted) return;
+      final decision = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('원격지원 연결 요청이 도착했습니다'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('통화 또는 공식 문의 창구에서 안내받은 요청자 정보와 일치하는지 확인한 뒤 수락해 주세요.'),
+            const SizedBox(height: 12),
+            _requester(request),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('거절')),
+            FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('수락')),
+          ],
+        ),
+      );
+      if (decision != null && mounted) {
+        await _action(() => bind.bidiDecide(id: id, accept: decision));
+      }
+    } catch (error, stack) {
+      _report(error, stack);
+    } finally {
+      _promptOpen = false;
+    }
+  }
+
+  Widget _requester(Map<String, dynamic> request) {
+    final name = request['name'] as String;
+    final peer = request['peer_id'] as String;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('요청자 이름  ${name.isNotEmpty ? name : '제공되지 않음'}', maxLines: 2, overflow: TextOverflow.ellipsis),
+        Text('요청자 ID  ${peer.isNotEmpty ? peer : '제공되지 않음'}', maxLines: 2, overflow: TextOverflow.ellipsis),
+      ],
+    );
   }
 
   Future<void> _action(Future<void> Function() action) async {
@@ -288,8 +347,6 @@ class _SupportCardState extends State<_SupportCard> {
   Widget _request(int id, Map<String, dynamic> request) {
     final active = request['authorized'] == true;
     final sent = request['sent'] == true;
-    final name = request['name'] as String;
-    final peer = request['peer_id'] as String;
     return Container(
       margin: const EdgeInsets.only(top: 14),
       padding: const EdgeInsets.all(12),
@@ -300,8 +357,7 @@ class _SupportCardState extends State<_SupportCard> {
           active ? '원격 화면 공유가 진행 중입니다' : '원격지원 연결 요청이 도착했습니다',
           style: TextStyle(color: active ? _red : _ink, fontWeight: FontWeight.w800),
         )),
-        Text('요청자 이름  ${name.isNotEmpty ? name : '제공되지 않음'}', maxLines: 2, overflow: TextOverflow.ellipsis),
-        Text('요청자 ID  ${peer.isNotEmpty ? peer : '제공되지 않음'}', maxLines: 2, overflow: TextOverflow.ellipsis),
+        _requester(request),
         if (!active)
           const Text('통화 또는 공식 문의 창구에서 안내받은 요청자 정보와 일치하는지 확인한 뒤 수락해 주세요.'),
         Wrap(spacing: 8, children: [

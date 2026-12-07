@@ -39,6 +39,15 @@ pub(crate) struct BinaryReader {
 }
 
 impl BinaryReader {
+    #[cfg(windows)]
+    pub(crate) fn bidi_embedded() -> Result<Self, String> {
+        let (files, exe) = read_embedded()?;
+        if normalize_path(&exe) != "bidi-remote-support.exe" {
+            return Err("포터블 패키지의 앱 파일 이름이 잘못됐습니다.".to_owned());
+        }
+        Ok(Self { files, exe, package_paths: Vec::new() })
+    }
+
     pub fn new() -> Result<Self, String> {
         let package = read_package()?;
         let package_paths = package.0.iter().map(|f| f.path.clone()).collect();
@@ -201,6 +210,24 @@ fn read_resource(name: &str) -> Option<&'static [u8]> {
 }
 
 impl BinaryData {
+    #[cfg(windows)]
+    pub(crate) fn extract_bidi(&self, prefix: &Path) -> std::io::Result<()> {
+        use std::{io, path::Component};
+        let relative = Path::new(&self.path);
+        if relative.components().any(|part| !matches!(part, Component::CurDir | Component::Normal(_))) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid portable package path"));
+        }
+        let file = prefix.join(relative);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut output = fs::OpenOptions::new().create_new(true).write(true).open(file)?;
+        let mut decoder = brotli::Decompressor::new(Cursor::new(self.raw), BUF_SIZE);
+        io::copy(&mut decoder, &mut output)?;
+        output.sync_all()?;
+        Ok(())
+    }
+
     fn decompress(&self) -> Vec<u8> {
         let cursor = Cursor::new(self.raw);
         let mut decoder = brotli::Decompressor::new(cursor, BUF_SIZE);

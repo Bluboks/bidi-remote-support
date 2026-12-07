@@ -24,9 +24,19 @@ const wchar_t* getWindowClassName();
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command)
 {
+#ifdef BIDI_SUPPORT
+  (void)command_line;
+  if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
+                                LOAD_LIBRARY_SEARCH_SYSTEM32)) {
+    MessageBoxW(nullptr, L"안전한 DLL 검색 경로를 설정하지 못했습니다.",
+                L"Bid-i Remote Support", MB_ICONERROR);
+    return EXIT_FAILURE;
+  }
+#else
   if (auto result = service_control::HandleCommand(command_line)) {
     return static_cast<int>(*result);
   }
+#endif
   HINSTANCE hInstance = LoadLibraryA("librustdesk.dll");
   if (!hInstance)
   {

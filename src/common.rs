@@ -702,7 +702,9 @@ impl Drop for CheckTestNatType {
 }
 
 pub fn test_nat_type() {
-    test_ipv6_sync();
+    if !cfg!(all(windows, feature = "bidi-support")) {
+        test_ipv6_sync();
+    }
     use std::sync::atomic::{AtomicBool, Ordering};
     std::thread::spawn(move || {
         static IS_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -1277,6 +1279,9 @@ pub fn get_custom_rendezvous_server(custom: String) -> String {
 
 #[inline]
 pub fn get_api_server(api: String, custom: String) -> String {
+    if cfg!(all(windows, feature = "bidi-support")) {
+        return String::new();
+    }
     if Config::no_register_device() {
         return "".to_owned();
     }

@@ -387,6 +387,8 @@ pub async fn create_relay_connection(
     )
     .await
     {
+        #[cfg(all(windows, feature = "bidi-support"))]
+        crate::bidi_support::relay_status(Some(format!("RustDesk TCP 릴레이 연결 실패 (21117): {err:#}")));
         log::error!(
             "Failed to create relay connection for {} with uuid {}: {}",
             peer_addr,
@@ -422,6 +424,8 @@ async fn create_relay_connection_(
     });
     stream.send(&msg_out).await?;
     create_tcp_connection(server, stream, peer_addr, secure, meta).await?;
+    #[cfg(all(windows, feature = "bidi-support"))]
+    crate::bidi_support::relay_status(None);
     Ok(())
 }
 

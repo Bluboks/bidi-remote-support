@@ -585,8 +585,14 @@ impl RendezvousMediator {
                         #[cfg(target_os = "android")]
                         notify_android_needs_deploy();
                     }
-                    _ => {
-                        log::error!("unknown RegisterPkResponse");
+                    result => {
+                        let error = format!("RustDesk RegisterPk: {result:?} (code {})", rpr.result.value());
+                        #[cfg(all(windows, feature = "bidi-support"))]
+                        {
+                            Config::set_key_confirmed(false);
+                            crate::bidi_support::rendezvous_error(&error);
+                        }
+                        log::error!("{error}");
                     }
                 }
                 if rpr.keep_alive > 0 {
@@ -1324,6 +1330,13 @@ impl RendezvousMediator {
         let mut msg_out = Message::new();
         let pk = Config::get_key_pair().1;
         let uuid = hbb_common::get_uuid();
+        #[cfg(all(windows, feature = "bidi-support"))]
+        let uuid = {
+            // Keep registrations independent even when stock RustDesk uses the same relay.
+            let mut scope = b"Bid-i Remote Support:".to_vec();
+            scope.extend_from_slice(&uuid);
+            hbb_common::sodiumoxide::crypto::hash::sha256::hash(&scope).0.to_vec()
+        };
         let id = Config::get_id();
         msg_out.set_register_pk(RegisterPk {
             id,

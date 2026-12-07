@@ -9,21 +9,24 @@ use hbb_common::{
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
-    io,
-    mem,
+    io, mem,
     os::windows::ffi::OsStrExt,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
 };
 use winapi::{
-    shared::winerror::{ERROR_CANCELLED, ERROR_INVALID_PARAMETER},
+    shared::winerror::{ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_INVALID_PARAMETER},
     um::{
+        errhandlingapi::GetLastError,
         handleapi::CloseHandle,
         processthreadsapi::{GetCurrentProcess, OpenProcess, OpenProcessToken},
         securitybaseapi::GetTokenInformation,
-        shellapi::{ShellExecuteExW, SHELLEXECUTEINFOW, SEE_MASK_NOCLOSEPROCESS, SEE_MASK_NOASYNC},
-        synchapi::WaitForSingleObject,
+        shellapi::{ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW},
+        synchapi::{CreateMutexW, WaitForSingleObject},
         winbase::WAIT_OBJECT_0,
-        winnt::{TokenElevationType, TOKEN_QUERY, SYNCHRONIZE},
+        winnt::{TokenElevationType, SYNCHRONIZE, TOKEN_QUERY},
         winuser::SW_SHOWNORMAL,
     },
 };
@@ -46,6 +49,13 @@ struct Request {
 lazy_static::lazy_static! {
     static ref REQUESTS: Mutex<BTreeMap<i32, Request>> = Mutex::default();
     static ref ERROR: Mutex<String> = Mutex::default();
+    static ref RELAY_ERROR: Mutex<String> = Mutex::default();
+}
+
+static ELEVATING: AtomicBool = AtomicBool::new(false);
+
+pub fn relay_status(error: Option<String>) {
+    *RELAY_ERROR.lock().unwrap() = error.unwrap_or_default();
 }
 
 pub fn rendezvous_error(error: &str) {
@@ -57,8 +67,9 @@ pub fn start() -> Option<CoreMainAction> {
     match initialize() {
         Ok(()) => Some(CoreMainAction::StartUi(vec![])),
         Err(err) => {
-            eprintln!("{err:#}");
-            Some(CoreMainAction::ExitFailure(err))
+            log::error!("Bid-i startup: {err:#}");
+            crate::platform::message_box(&format!("{err:#}"));
+            std::process::exit(66);
         }
     }
 }
@@ -71,23 +82,38 @@ fn initialize() -> Result<()> {
             if !crate::platform::is_elevated(None)? {
                 bail!("관리자 권한으로 승인한 앱에서만 다시 시작할 수 있습니다.");
             }
-            wait_for_old_process(old_pid.parse().context("이전 앱 프로세스 번호가 잘못됐습니다")?)?;
+            wait_for_old_process(
+                old_pid
+                    .parse()
+                    .context("이전 앱 프로세스 번호가 잘못됐습니다")?,
+            )?;
         }
         _ => bail!("Bid-i 원격지원은 명령줄 동작과 설치를 지원하지 않습니다."),
     }
+    lock_receiver()?;
     // Set identity before any Config lazy static resolves its path.
     *config::APP_NAME.write().unwrap() = APP.to_owned();
     *config::EXE_RENDEZVOUS_SERVER.write().unwrap() = HOST.to_owned();
     hbb_common::init_log(false, "");
-    if HOST != "remote.bidi.co.kr" || crate::decode64(KEY).context("잘못된 서버 공개키")?.len() != 32 {
+    Config::set_socks(None);
+    if HOST != "remote.bidi.co.kr"
+        || crate::decode64(KEY).context("잘못된 서버 공개키")?.len() != 32
+    {
         bail!("서버 호스트 또는 공개키가 잘못된 빌드입니다.");
     }
     crate::common::init_sodium();
     config::HARD_SETTINGS.write().unwrap().extend(
-        ["disable-installation", "disable-account", "disable-settings"]
-            .map(|name| (name.to_owned(), "Y".to_owned())),
+        [
+            "disable-installation",
+            "disable-account",
+            "disable-settings",
+        ]
+        .map(|name| (name.to_owned(), "Y".to_owned())),
     );
-    config::HARD_SETTINGS.write().unwrap().insert("conn-type".into(), "incoming".into());
+    config::HARD_SETTINGS
+        .write()
+        .unwrap()
+        .insert("conn-type".into(), "incoming".into());
     config::OVERWRITE_SETTINGS.write().unwrap().extend(
         [
             ("approve-mode", "click"),
@@ -101,10 +127,12 @@ fn initialize() -> Result<()> {
             ("enable-udp-punch", "N"),
             ("stop-service", "N"),
             ("access-mode", "custom"),
-            ("socks", ""),
-        ].map(|(key, value)| (key.to_owned(), value.to_owned())),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned())),
     );
-    std::thread::Builder::new().name("bidi-rendezvous".into()).spawn(run)?;
+    std::thread::Builder::new()
+        .name("bidi-rendezvous".into())
+        .spawn(run)?;
     Ok(())
 }
 
@@ -120,16 +148,32 @@ pub async fn handle_consent(
     let mut current = None;
     while let Some(data) = input.recv().await {
         match data {
-            Data::Login { id, name, peer_id, authorized, .. } => {
+            Data::Login {
+                id,
+                name,
+                peer_id,
+                authorized,
+                ..
+            } => {
                 if current.is_none() && !authorized {
+                    let mut requests = REQUESTS.lock().unwrap();
+                    if !requests.is_empty() || ELEVATING.load(Ordering::SeqCst) {
+                        if let Err(err) = output.send(Data::Close) {
+                            log::warn!("Bid-i concurrent request closed before rejection: {err}");
+                        }
+                        return;
+                    }
                     current = Some(id);
-                    REQUESTS.lock().unwrap().insert(id, Request {
-                        tx: output.clone(),
-                        name,
-                        peer_id,
-                        authorized: false,
-                        sent: false,
-                    });
+                    requests.insert(
+                        id,
+                        Request {
+                            tx: output.clone(),
+                            name,
+                            peer_id,
+                            authorized: false,
+                            sent: false,
+                        },
+                    );
                 }
             }
             Data::Close | Data::Disconnected => break,
@@ -141,7 +185,7 @@ pub async fn handle_consent(
     }
 }
 
-// The first video login response marks an accepted share, not the button click.
+// Update only after the transport accepts a video frame.
 pub fn sharing(id: i32) {
     if let Some(request) = REQUESTS.lock().unwrap().get_mut(&id) {
         request.authorized = true;
@@ -150,11 +194,15 @@ pub fn sharing(id: i32) {
 
 pub fn decide(id: i32, accept: bool) -> Result<()> {
     let mut requests = REQUESTS.lock().unwrap();
-    let request = requests.get_mut(&id).ok_or_else(|| anyhow!("연결 요청이 이미 종료되었습니다."))?;
+    let request = requests
+        .get_mut(&id)
+        .ok_or_else(|| anyhow!("연결 요청이 이미 종료되었습니다."))?;
     if accept && (request.sent || request.authorized) {
         bail!("이미 처리한 연결 요청입니다.");
     }
-    request.tx.send(if accept { Data::Authorize } else { Data::Close })
+    request
+        .tx
+        .send(if accept { Data::Authorize } else { Data::Close })
         .context("연결 요청이 이미 종료되었습니다.")?;
     request.sent = true;
     Ok(())
@@ -162,21 +210,31 @@ pub fn decide(id: i32, accept: bool) -> Result<()> {
 
 pub fn status() -> String {
     let online = config::get_online_state();
-    let ready = online > 0 && Config::get_key_confirmed();
+    let registered = online > 0 && Config::get_key_confirmed();
+    let relay_error = RELAY_ERROR.lock().unwrap().clone();
+    let error = if !relay_error.is_empty() {
+        relay_error
+    } else if !registered {
+        ERROR.lock().unwrap().clone()
+    } else {
+        String::new()
+    };
     serde_json::json!({
-        "ready": ready,
+        "ready": registered && error.is_empty(),
         "id": Config::get_id(),
-        "error": if ready { String::new() } else { ERROR.lock().unwrap().clone() },
+        "error": error,
         "requests": &*REQUESTS.lock().unwrap(),
         "version": crate::VERSION,
         "source": env!("BIDI_SOURCE_TAG"),
         "unsigned": env!("BIDI_SIGN_MODE") == "none",
-    }).to_string()
+    })
+    .to_string()
 }
 
 pub fn reconnect() {
     ERROR.lock().unwrap().clear();
-    config::reset_online();
+    relay_status(None);
+    Config::reset_online();
     crate::RendezvousMediator::restart();
 }
 
@@ -189,10 +247,18 @@ pub fn elevation_kind() -> Result<&'static str> {
     let mut kind: u32 = 0;
     let mut size: u32 = 0;
     let ok = unsafe {
-        GetTokenInformation(token, TokenElevationType, (&mut kind as *mut u32).cast(), 4, &mut size)
+        GetTokenInformation(
+            token,
+            TokenElevationType,
+            (&mut kind as *mut u32).cast(),
+            4,
+            &mut size,
+        )
     };
     let error = io::Error::last_os_error();
-    unsafe { CloseHandle(token); }
+    unsafe {
+        CloseHandle(token);
+    }
     if ok == 0 {
         return Err(error.into());
     }
@@ -206,11 +272,32 @@ pub fn elevation_kind() -> Result<&'static str> {
 }
 
 pub fn elevate() -> Result<()> {
-    if !REQUESTS.lock().unwrap().is_empty() {
-        bail!("연결을 끊거나 요청을 거절한 뒤 관리자 권한으로 다시 여세요.");
+    {
+        let requests = REQUESTS.lock().unwrap();
+        if !requests.is_empty() {
+            bail!("연결을 끊거나 요청을 거절한 뒤 관리자 권한으로 다시 여세요.");
+        }
+        if ELEVATING.swap(true, Ordering::SeqCst) {
+            bail!("이미 Windows 관리자 권한 요청이 열려 있습니다.");
+        }
     }
-    let exe: Vec<_> = std::env::current_exe()?.as_os_str().encode_wide().chain(Some(0)).collect();
-    let args: Vec<_> = format!("{ELEVATION_ARG} {}", std::process::id()).encode_utf16().chain(Some(0)).collect();
+    let result = elevate_portable();
+    ELEVATING.store(false, Ordering::SeqCst);
+    result
+}
+
+fn elevate_portable() -> Result<()> {
+    let launcher = std::env::var_os("BIDI_PORTABLE_LAUNCHER")
+        .ok_or_else(|| anyhow!("처음 받은 Bid-i 포터블 EXE부터 실행해 주세요."))?;
+    let launcher = std::path::PathBuf::from(launcher);
+    if !launcher.is_absolute() || !launcher.is_file() {
+        bail!("처음 실행한 Bid-i 포터블 EXE를 찾지 못했습니다.");
+    }
+    let exe: Vec<_> = launcher.as_os_str().encode_wide().chain(Some(0)).collect();
+    let args: Vec<_> = format!("{ELEVATION_ARG} {}", std::process::id())
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
     let verb: Vec<_> = "runas".encode_utf16().chain(Some(0)).collect();
     let mut exec: SHELLEXECUTEINFOW = unsafe { mem::zeroed() };
     exec.cbSize = mem::size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -232,7 +319,9 @@ pub fn elevate() -> Result<()> {
     if exec.hProcess.is_null() {
         bail!("Windows가 시작한 앱의 프로세스 핸들을 반환하지 않았습니다.");
     }
-    unsafe { CloseHandle(exec.hProcess); }
+    unsafe {
+        CloseHandle(exec.hProcess);
+    }
     std::process::exit(0)
 }
 
@@ -249,9 +338,32 @@ fn wait_for_old_process(pid: u32) -> Result<()> {
         return Err(err).context("기존 원격지원 창의 종료 상태를 확인하지 못했습니다.");
     }
     let result = unsafe { WaitForSingleObject(previous, 8_000) };
-    unsafe { CloseHandle(previous); }
+    unsafe {
+        CloseHandle(previous);
+    }
     if result != WAIT_OBJECT_0 {
         bail!("기존 원격지원 창이 닫히지 않았습니다. Windows 대기 결과 {result}");
     }
+    Ok(())
+}
+
+fn lock_receiver() -> Result<()> {
+    let name: Vec<_> = "Local\\Bid-i Remote Support receiver"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let lock = unsafe { CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()) };
+    let status = unsafe { GetLastError() };
+    if lock.is_null() {
+        return Err(io::Error::from_raw_os_error(status as i32))
+            .context("기존 원격지원 실행을 확인하지 못했습니다.");
+    }
+    if status == ERROR_ALREADY_EXISTS {
+        unsafe {
+            CloseHandle(lock);
+        }
+        bail!("Bid-i 원격지원 창이 이미 열려 있습니다.");
+    }
+    // Windows releases this named mutex handle when the receiver process exits.
     Ok(())
 }

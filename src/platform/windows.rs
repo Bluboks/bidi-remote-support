@@ -2034,6 +2034,9 @@ pub fn add_recent_document(path: &str) {
 }
 
 pub fn is_installed() -> bool {
+    if cfg!(feature = "bidi-support") {
+        return false;
+    }
     let (_, _, _, exe) = get_install_info();
     std::fs::metadata(exe).is_ok()
 }
