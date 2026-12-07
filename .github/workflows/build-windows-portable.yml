@@ -61,6 +61,44 @@ jobs:
           flutter-version: '3.24.5'
           cache: false
 
+      - name: Backport Visual Studio 2026 detection to pinned Flutter
+        shell: bash
+        run: |
+          sdk_bin=$(dirname "$(command -v flutter)")
+          git -C "$(dirname "$sdk_bin")" apply --check "$PWD/.github/patches/flutter_3.24.5_vs2026.diff"
+          git -C "$(dirname "$sdk_bin")" apply "$PWD/.github/patches/flutter_3.24.5_vs2026.diff"
+          # flutter-action may already have compiled the tool before this SDK patch.
+          for cache in flutter_tools.snapshot flutter_tools.stamp; do
+            if [[ -f "$sdk_bin/cache/$cache" ]]; then
+              unlink "$sdk_bin/cache/$cache"
+            fi
+          done
+
+      - name: Preflight Windows CMake generator
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsArgs = @('-latest', '-products', '*', '-requires', 'Microsoft.VisualStudio.Component.VC.CMake.Project')
+          $vs = & $vswhere @vsArgs -property installationVersion
+          $vsRoot = & $vswhere @vsArgs -property installationPath
+          if (!$vs -or !$vsRoot) { throw 'Visual Studio CMake toolchain missing' }
+          $cmake = Join-Path $vsRoot 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
+          if (!(Test-Path -LiteralPath $cmake)) { throw "Visual Studio CMake executable missing: $cmake" }
+          $generator = switch ($vs.Split('.')[0]) {
+            '18' { 'Visual Studio 18 2026' }
+            '17' { 'Visual Studio 17 2022' }
+            '16' { 'Visual Studio 16 2019' }
+            default { throw "Unsupported Visual Studio version $vs" }
+          }
+          $probe = Join-Path $env:RUNNER_TEMP 'bidi-vs-probe'
+          New-Item -ItemType Directory -Path $probe | Out-Null
+          @'
+          cmake_minimum_required(VERSION 3.14)
+          project(BidiToolchainCheck LANGUAGES CXX)
+          '@ | Set-Content -LiteralPath (Join-Path $probe 'CMakeLists.txt') -Encoding ascii
+          & $cmake -S $probe -B (Join-Path $probe 'build') -G $generator -A x64
+          if ($LASTEXITCODE -ne 0) { throw "CMake generator preflight failed for $generator (Visual Studio $vs)" }
+
       - name: Prepare upstream Windows Flutter engine
         shell: pwsh
         run: |
@@ -83,6 +121,7 @@ jobs:
           cd flutter
           flutter pub get --enforce-lockfile
           flutter test --no-pub test/bidi_support_id_test.dart
+          flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings lib/desktop/pages/bidi_support_page.dart
 
       - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
         with:
@@ -95,19 +134,36 @@ jobs:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           doNotCache: true
 
+      - uses: actions/cache/restore@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        id: vcpkg-archives
+        with:
+          path: ${{ runner.temp }}/bidi-vcpkg-binaries
+          key: bidi-win-x64-vcpkg-${{ env.VCPKG_COMMIT_ID }}-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json', 'res/vcpkg/**') }}
+
       - name: Build native dependencies
         shell: bash
         env:
           VCPKG_DEFAULT_HOST_TRIPLET: x64-windows-static
-          VCPKG_BINARY_SOURCES: clear
         run: |
+          cache_dir="$(cygpath -u "$RUNNER_TEMP")/bidi-vcpkg-binaries"
+          mkdir -p "$cache_dir"
+          cache="$(cygpath -w "$cache_dir")"
+          export VCPKG_BINARY_SOURCES="clear;files,$cache,readwrite"
           if ! "$VCPKG_ROOT/vcpkg" install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"; then
             find "$VCPKG_ROOT/buildtrees" -name '*.log' -exec tail -n 70 {} +
             exit 1
           fi
 
+      - uses: actions/cache/save@6f8efc29b200d32929f49075959781ed54ec270c # v3
+        if: steps.vcpkg-archives.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/bidi-vcpkg-binaries
+          key: ${{ steps.vcpkg-archives.outputs.cache-primary-key }}
+
       - name: Build Windows portable EXE
         shell: pwsh
+        env:
+          _CL_: /utf-8
         run: |
           python build.py --portable --flutter
           if ($LASTEXITCODE -ne 0) { throw "Portable build failed ($LASTEXITCODE)" }

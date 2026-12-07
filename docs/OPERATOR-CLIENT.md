@@ -16,7 +16,7 @@ UAC로 다시 열 때는 처음 받은 포터블 EXE를 Windows가 직접 실행
 
 ## Windows x64 빌드와 QA
 
-[UPSTREAM.md](../UPSTREAM.md)의 소스 태그와 서브모듈을 체크아웃한다. [.github/workflows/build-windows-portable.yml](../.github/workflows/build-windows-portable.yml)의 Windows 빌드 및 브리지 순서가 재현 절차다. `BIDI_SUPPORT=1`, `RENDEZVOUS_SERVER=remote.bidi.co.kr`, `RS_PUB_KEY=<공개키만>`, `BIDI_SIGN_MODE=none`, `BIDI_SOURCE_TAG=<정확한 태그>`를 지정한다. 호스트·키를 바꾸려면 클라이언트를 재빌드해야 하므로 서버 이관에서는 동일 DNS 이름과 동일 키를 보존한다.
+[UPSTREAM.md](../UPSTREAM.md)의 소스 태그와 서브모듈을 체크아웃한다. [.github/workflows/build-windows-portable.yml](../.github/workflows/build-windows-portable.yml)의 Windows 빌드 및 브리지 순서가 재현 절차다. `windows-latest`의 Visual Studio 2026 CMake 생성기를 핀된 Flutter 3.24.5에서 선택하도록 [공식 Flutter 변경](https://chromium.googlesource.com/external/github.com/flutter/flutter/+/7b1bafec82739df5387069e21b021e5d4add5f9a)의 생성기 매핑을 백포트했다. Windows 네이티브 의존성을 컴파일하기 전에 생성기와 C++ 구성 시험을 실행한다. `BIDI_SUPPORT=1`, `RENDEZVOUS_SERVER=remote.bidi.co.kr`, `RS_PUB_KEY=<공개키만>`, `BIDI_SIGN_MODE=none`, `BIDI_SOURCE_TAG=<정확한 태그>`를 지정한다. 호스트·키를 바꾸려면 클라이언트를 재빌드해야 하므로 서버 이관에서는 동일 DNS 이름과 동일 키를 보존한다.
 
 CI는 `-unsigned.exe`, `SHA256SUMS.txt`, `release-manifest.json`을 1일 보관 아티팩트로만 업로드한다. QA 수령자는 실행 ID와 소스 SHA로 아티팩트를 선택하고 격리 경로에 내려받는다. EXE의 SHA-256과 바이트 수, `signed:false`, 소스 태그·커밋, 공개키 SHA-256 및 정확한 파일 세트를 확인한다. 확인 즉시 해당 GitHub Actions 아티팩트를 삭제하고 ID 재조회 404와 해당 실행의 EXE 아티팩트 0건을 확인한다. 개인키는 Git, GitHub 설정, 빌드 입력에 전달하지 않는다. 이 단계의 Git 변수와 [QA 공개키](../scripts/bidi/qa-public-key.txt)는 일치해야 한다. QA 수령 명령은 `python3 scripts/bidi/receive-qa.py <run-id> <full-commit>`이다. 이 검증 빌드는 격리 공개키를 사용하며 운영 키로 만든 산출물이 아니다.
 
