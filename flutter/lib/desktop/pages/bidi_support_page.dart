@@ -44,8 +44,8 @@ Future<void> runBidiSupport() async {
   await windowManager.waitUntilReadyToShow(
     const WindowOptions(
       title: _title,
-      size: Size(420, 520),
-      minimumSize: Size(405, 480),
+      size: Size(440, 620),
+      minimumSize: Size(410, 540),
       center: true,
     ),
     () async {
@@ -121,7 +121,8 @@ class _SupportCardState extends State<_SupportCard> {
   }
 
   Future<void> _prompt(int id, Map<String, dynamic> request) async {
-    _promptOpen = true;
+    if (!mounted) return;
+    setState(() => _promptOpen = true);
     try {
       await windowManager.restore();
       await windowManager.show();
@@ -129,6 +130,7 @@ class _SupportCardState extends State<_SupportCard> {
       if (!mounted) return;
       final decision = await showDialog<bool>(
         context: context,
+        barrierDismissible: false,
         builder: (context) => AlertDialog(
           title: const Text('원격지원 연결 요청이 도착했습니다'),
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -148,7 +150,7 @@ class _SupportCardState extends State<_SupportCard> {
     } catch (error, stack) {
       _report(error, stack);
     } finally {
-      _promptOpen = false;
+      if (mounted) setState(() => _promptOpen = false);
     }
   }
 
@@ -249,7 +251,9 @@ class _SupportCardState extends State<_SupportCard> {
     final id = ready && rawId != null ? formatBidiSupportId(rawId) : null;
     final relayError = snapshot?['error'] as String?;
     final failure = widget.startupError ?? ((relayError?.isNotEmpty ?? false) ? relayError : null);
-    final requests = (snapshot?['requests'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+    final requests = (snapshot?['requests'] as Map<String, dynamic>?)
+            ?.cast<String, Map<String, dynamic>>() ??
+        const <String, Map<String, dynamic>>{};
     final status = failure != null
         ? '서버 연결 실패'
         : ready ? '연결 준비됨' : '서버 연결 중';
@@ -315,7 +319,8 @@ class _SupportCardState extends State<_SupportCard> {
                 const Text('상담원에게 지원번호를 알려주세요. 연결 요청이 오면 요청자 정보를 확인한 뒤 수락할 수 있습니다.',
                     style: TextStyle(color: _muted, height: 1.5)),
                 for (final entry in requests.entries)
-                  _request(int.parse(entry.key), entry.value as Map<String, dynamic>),
+                  if (!_promptOpen || entry.value['authorized'] == true)
+                    _request(int.parse(entry.key), entry.value),
                 if (_error != null)
                   Semantics(liveRegion: true, child: Text(_error!, style: const TextStyle(color: _red))),
                 const SizedBox(height: 12),
@@ -347,6 +352,9 @@ class _SupportCardState extends State<_SupportCard> {
   Widget _request(int id, Map<String, dynamic> request) {
     final active = request['authorized'] == true;
     final sent = request['sent'] == true;
+    final closeRequest = _busy
+        ? null
+        : () => _action(() => bind.bidiDecide(id: id, accept: false));
     return Container(
       margin: const EdgeInsets.only(top: 14),
       padding: const EdgeInsets.all(12),
@@ -361,16 +369,26 @@ class _SupportCardState extends State<_SupportCard> {
         if (!active)
           const Text('통화 또는 공식 문의 창구에서 안내받은 요청자 정보와 일치하는지 확인한 뒤 수락해 주세요.'),
         Wrap(spacing: 8, children: [
-          if (!active)
+          if (active)
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: _red,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: closeRequest,
+              child: const Text('연결 끊기'),
+            )
+          else ...[
             FilledButton(
               onPressed: _busy || sent ? null : () => _action(() => bind.bidiDecide(id: id, accept: true)),
               child: Text(sent ? '연결 승인 요청됨' : '수락'),
             ),
-          OutlinedButton(
-            style: OutlinedButton.styleFrom(foregroundColor: _red),
-            onPressed: _busy ? null : () => _action(() => bind.bidiDecide(id: id, accept: false)),
-            child: Text(active ? '연결 끊기' : '거절'),
-          ),
+            OutlinedButton(
+              style: OutlinedButton.styleFrom(foregroundColor: _red),
+              onPressed: closeRequest,
+              child: const Text('거절'),
+            ),
+          ],
         ]),
       ]),
     );

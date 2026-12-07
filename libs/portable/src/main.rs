@@ -292,7 +292,7 @@ fn main() -> Result<(), String> {
             Ok(status) => std::process::exit(status.code().unwrap_or(1)),
             Err(err) => {
                 bidi::show_error(&err);
-                return Err(err);
+                std::process::exit(66);
             }
         }
     }
