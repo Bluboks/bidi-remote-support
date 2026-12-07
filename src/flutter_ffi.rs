@@ -3204,3 +3204,47 @@ pub mod server_side {
         }
     }
 }
+
+// The standalone Bid-i window is the only consent control path in its Windows build.
+pub fn bidi_enabled() -> SyncReturn<bool> {
+    SyncReturn(cfg!(all(windows, feature = "bidi-support")))
+}
+
+pub fn bidi_status() -> String {
+    #[cfg(all(windows, feature = "bidi-support"))]
+    return crate::bidi_support::status();
+    #[cfg(not(all(windows, feature = "bidi-support")))]
+    unreachable!("Bid-i status is available only in the Bid-i Windows build");
+}
+
+pub fn bidi_decide(id: i32, accept: bool) -> hbb_common::anyhow::Result<()> {
+    #[cfg(all(windows, feature = "bidi-support"))]
+    return crate::bidi_support::decide(id, accept);
+    #[cfg(not(all(windows, feature = "bidi-support")))]
+    hbb_common::anyhow::bail!("Bid-i consent is available only in the Bid-i Windows build");
+}
+
+pub fn bidi_reconnect() {
+    #[cfg(all(windows, feature = "bidi-support"))]
+    crate::bidi_support::reconnect();
+}
+
+pub fn bidi_elevation_kind() -> hbb_common::anyhow::Result<String> {
+    #[cfg(all(windows, feature = "bidi-support"))]
+    return crate::bidi_support::elevation_kind().map(str::to_owned);
+    #[cfg(not(all(windows, feature = "bidi-support")))]
+    hbb_common::anyhow::bail!("Bid-i elevation is available only in the Bid-i Windows build");
+}
+
+pub fn bidi_elevate() -> hbb_common::anyhow::Result<()> {
+    #[cfg(all(windows, feature = "bidi-support"))]
+    {
+        let result = crate::bidi_support::elevate();
+        if let Err(err) = &result {
+            hbb_common::log::error!("Bid-i UAC: {err:#}");
+        }
+        result
+    }
+    #[cfg(not(all(windows, feature = "bidi-support")))]
+    hbb_common::anyhow::bail!("Bid-i elevation is available only in the Bid-i Windows build");
+}

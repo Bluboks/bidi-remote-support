@@ -387,6 +387,9 @@ impl Client {
         ),
         (i32, String),
     )> {
+        if cfg!(all(windows, feature = "bidi-support")) {
+            bail!("Bid-i 원격지원은 발신 연결을 지원하지 않습니다.");
+        }
         debug_assert!(peer == interface.get_id());
         interface.update_direct(None);
         interface.update_received(false);

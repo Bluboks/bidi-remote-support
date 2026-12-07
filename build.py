@@ -316,6 +316,8 @@ def linux_packaging_branch():
 
 def get_features(args):
     features = ['inline'] if not args.flutter else []
+    if windows and os.environ.get('BIDI_SUPPORT') == '1':
+        features.append('bidi-support')
     if args.hwcodec:
         features.append('hwcodec')
     if args.vram:
@@ -873,7 +875,8 @@ def build_flutter_windows(version, features, skip_portable_pack):
             print("cargo build failed, please check rust source code.")
             exit(-1)
     os.chdir('flutter')
-    system2('flutter build windows --release')
+    build_flag = ' --dart-define=BIDI_SUPPORT=true' if os.environ.get('BIDI_SUPPORT') == '1' else ''
+    system2('flutter build windows --release' + build_flag)
     os.chdir('..')
     shutil.copy2('target/release/deps/dylib_virtual_display.dll',
                  flutter_build_dir_2)
@@ -881,8 +884,9 @@ def build_flutter_windows(version, features, skip_portable_pack):
         return
     os.chdir('libs/portable')
     system2('pip3 install -r requirements.txt')
+    executable = 'bidi-remote-support' if os.environ.get('BIDI_SUPPORT') == '1' else 'rustdesk'
     system2(
-        f'python3 ./generate.py -f ../../{flutter_build_dir_2} -o . -e ../../{flutter_build_dir_2}/rustdesk.exe')
+        f'python3 ./generate.py -f ../../{flutter_build_dir_2} -o . -e ../../{flutter_build_dir_2}/{executable}.exe')
     os.chdir('../..')
     if os.path.exists('./rustdesk_portable.exe'):
         os.replace('./target/release/rustdesk-portable-packer.exe',

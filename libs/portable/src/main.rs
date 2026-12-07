@@ -189,7 +189,9 @@ fn setup(
     }
     write_meta(&dir, ts, &metadata_paths);
     #[cfg(windows)]
-    win::copy_runtime_broker(&dir);
+    if app_dir_name(&reader.exe) != "bidi-remote-support" {
+        win::copy_runtime_broker(&dir);
+    }
     #[cfg(linux)]
     reader.configure_permission(&dir);
     Some(dir.join(&reader.exe))
@@ -283,9 +285,17 @@ fn main() -> Result<(), String> {
         }
         i += 1;
     }
-    let click_setup = args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
+    let reader = BinaryReader::new()?;
+    let bidi = app_dir_name(&reader.exe) == "bidi-remote-support";
+    if bidi && !args.is_empty() {
+        let message = "Bid-i 원격지원은 명령줄 동작과 설치를 지원하지 않습니다.";
+        #[cfg(windows)]
+        win::bidi_error(message);
+        return Err(message.to_owned());
+    }
+    let click_setup = !bidi && args.is_empty() && arg_exe.to_lowercase().ends_with("install.exe");
     #[cfg(windows)]
-    let quick_support = args.is_empty() && win::is_quick_support_exe(&arg_exe);
+    let quick_support = !bidi && args.is_empty() && win::is_quick_support_exe(&arg_exe);
     #[cfg(not(windows))]
     let quick_support = false;
 
@@ -297,7 +307,6 @@ fn main() -> Result<(), String> {
     }
 
     let mut ui = false;
-    let reader = BinaryReader::new()?;
     if let Some(exe) = setup(
         reader,
         None,
@@ -318,6 +327,18 @@ fn main() -> Result<(), String> {
 #[cfg(windows)]
 mod win {
     use std::{fs, os::windows::process::CommandExt, path::Path, process::Command};
+
+    pub(super) fn bidi_error(message: &str) {
+        let wide: Vec<u16> = message.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            winapi::um::winuser::MessageBoxW(
+                std::ptr::null_mut(),
+                wide.as_ptr(),
+                std::ptr::null(),
+                winapi::um::winuser::MB_ICONERROR,
+            );
+        }
+    }
 
     // Used for privacy mode(magnifier impl).
     pub const RUNTIME_BROKER_EXE: &'static str = "C:\\Windows\\System32\\RuntimeBroker.exe";

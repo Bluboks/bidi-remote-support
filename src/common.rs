@@ -2165,6 +2165,13 @@ pub fn decode64<T: AsRef<[u8]>>(input: T) -> Result<Vec<u8>, base64::DecodeError
 }
 
 pub async fn get_key(sync: bool) -> String {
+    #[cfg(all(windows, feature = "bidi-support"))]
+    return crate::bidi_support::KEY.to_owned();
+    #[cfg(not(all(windows, feature = "bidi-support")))]
+    return get_upstream_key(sync).await;
+}
+
+async fn get_upstream_key(sync: bool) -> String {
     #[cfg(windows)]
     if let Ok(lic) = crate::platform::windows::get_license_from_exe_name() {
         if !lic.key.is_empty() {
@@ -2516,6 +2523,9 @@ pub fn rustdesk_interval(i: Interval) -> ThrottledInterval {
 }
 
 pub fn load_custom_client() {
+    if cfg!(all(windows, feature = "bidi-support")) {
+        return;
+    }
     #[cfg(debug_assertions)]
     if let Ok(data) = std::fs::read_to_string("./custom.txt") {
         read_custom_client(data.trim());

@@ -319,7 +319,9 @@ impl RendezvousMediator {
                 sleep(1.).await;
             }
         }
-        crate::hbbs_http::sync::start();
+        if !cfg!(all(windows, feature = "bidi-support")) {
+            crate::hbbs_http::sync::start();
+        }
         #[cfg(target_os = "windows")]
         if crate::platform::is_installed() && crate::is_server() {
             crate::updater::start_auto_update();
@@ -329,15 +331,17 @@ impl RendezvousMediator {
         if config::option2bool("stop-service", &Config::get_option("stop-service")) {
             crate::test_rendezvous_server();
         }
-        let server_cloned = server.clone();
-        tokio::spawn(async move {
-            direct_server(server_cloned).await;
-        });
+        if !cfg!(all(windows, feature = "bidi-support")) {
+            let server_cloned = server.clone();
+            tokio::spawn(async move {
+                direct_server(server_cloned).await;
+            });
+        }
         #[cfg(target_os = "android")]
         let start_lan_listening = true;
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let start_lan_listening = crate::platform::is_installed();
-        if start_lan_listening {
+        if start_lan_listening && !cfg!(all(windows, feature = "bidi-support")) {
             std::thread::spawn(move || {
                 allow_err!(super::lan::start_listening());
             });
@@ -373,6 +377,8 @@ impl RendezvousMediator {
                                 // An existing connection was forcibly closed by the remote host. (os error 10054): also happens for UDP
                                 *timeout.write().unwrap() = FAST_RETRY_TIMEOUT;
                             }
+                            #[cfg(all(windows, feature = "bidi-support"))]
+                            crate::bidi_support::rendezvous_error(&err);
                             log::error!("{err}");
                         }
                         // SHOULD_EXIT here is to ensure once one exits, the others also exit.
@@ -507,6 +513,10 @@ impl RendezvousMediator {
                             fails += 1;
                             if fails >= MAX_FAILS2 {
                                 Config::update_latency(&host, -1);
+                            #[cfg(all(windows, feature = "bidi-support"))]
+                            crate::bidi_support::rendezvous_error(
+                                "RustDesk UDP 등록 응답이 없습니다 (21116/UDP).",
+                            );
                                 old_latency = 0;
                                 if last_dns_check.elapsed().as_millis() as i64 > DNS_INTERVAL {
                                     // in some case of network reconnect (dial IP network),

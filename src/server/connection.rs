@@ -1986,6 +1986,8 @@ impl Connection<'_> {
         }
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
+        #[cfg(all(windows, feature = "bidi-support"))]
+        crate::bidi_support::sharing(self.inner.id());
         self.unauthorized_id = None;
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
@@ -2823,6 +2825,9 @@ impl Connection<'_> {
 
     #[inline]
     pub fn is_permission_enabled_locally(enable_prefix_option: &str) -> bool {
+        if cfg!(all(windows, feature = "bidi-support")) {
+            return enable_prefix_option == keys::OPTION_ENABLE_KEYBOARD;
+        }
         #[cfg(feature = "flutter")]
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         {
@@ -2843,6 +2848,9 @@ impl Connection<'_> {
         enable_prefix_option: &str,
         control_permissions: &Option<ControlPermissions>,
     ) -> bool {
+        if cfg!(all(windows, feature = "bidi-support")) {
+            return enable_prefix_option == keys::OPTION_ENABLE_KEYBOARD;
+        }
         use hbb_common::rendezvous_proto::control_permissions::Permission;
         if let Some(control_permissions) = control_permissions {
             let permission = match enable_prefix_option {
@@ -2991,27 +2999,34 @@ impl Connection<'_> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn try_start_cm_ipc(&mut self) {
         if let Some(p) = self.start_cm_ipc_para.take() {
-            tokio::spawn(async move {
-                #[cfg(windows)]
-                let tx_from_cm_clone = p.tx_from_cm.clone();
-                if let Err(err) = start_ipc(p.rx_to_cm, p.tx_from_cm).await {
-                    log::warn!("ipc to connection manager exit: {}", err);
-                    // https://github.com/rustdesk/rustdesk-server-pro/discussions/382#discussioncomment-10525725, cm may start failed
+            #[cfg(all(windows, feature = "bidi-support"))]
+            {
+                tokio::spawn(crate::bidi_support::handle_consent(p.rx_to_cm, p.tx_from_cm));
+            }
+            #[cfg(not(all(windows, feature = "bidi-support")))]
+            {
+                tokio::spawn(async move {
                     #[cfg(windows)]
-                    if !crate::platform::is_prelogin()
-                        && !err.to_string().contains(crate::platform::EXPLORER_EXE)
-                        && !crate::hbbs_http::sync::is_pro()
-                    {
-                        allow_err!(tx_from_cm_clone.send(Data::CmErr(err.to_string())));
+                    let tx_from_cm_clone = p.tx_from_cm.clone();
+                    if let Err(err) = start_ipc(p.rx_to_cm, p.tx_from_cm).await {
+                        log::warn!("ipc to connection manager exit: {}", err);
+                        // https://github.com/rustdesk/rustdesk-server-pro/discussions/382#discussioncomment-10525725, cm may start failed
+                        #[cfg(windows)]
+                        if !crate::platform::is_prelogin()
+                            && !err.to_string().contains(crate::platform::EXPLORER_EXE)
+                            && !crate::hbbs_http::sync::is_pro()
+                        {
+                            allow_err!(tx_from_cm_clone.send(Data::CmErr(err.to_string())));
+                        }
                     }
-                }
-            });
-            #[cfg(all(windows, feature = "flutter"))]
-            std::thread::spawn(move || {
-                if crate::is_server() && !crate::check_process("--tray", false) {
-                    crate::platform::run_as_user(vec!["--tray"]).ok();
-                }
-            });
+                });
+                #[cfg(all(windows, feature = "flutter"))]
+                std::thread::spawn(move || {
+                    if crate::is_server() && !crate::check_process("--tray", false) {
+                        crate::platform::run_as_user(vec!["--tray"]).ok();
+                    }
+                });
+            }
         }
     }
 
@@ -3121,7 +3136,9 @@ impl Connection<'_> {
                 },
             );
 
-            if !crate::common::is_direct_ip_access(&lr.username) && lr.username != Config::get_id()
+            if lr.username != Config::get_id()
+                && (cfg!(all(windows, feature = "bidi-support"))
+                    || !crate::common::is_direct_ip_access(&lr.username))
             {
                 self.send_login_error_before_close(crate::client::LOGIN_MSG_OFFLINE)
                     .await;
@@ -3167,10 +3184,11 @@ impl Connection<'_> {
             let is_logon = || crate::platform::is_prelogin();
 
             let allow_logon_screen_password =
-                crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
+                !cfg!(all(windows, feature = "bidi-support")) && crate::get_builtin_option(keys::OPTION_ALLOW_LOGON_SCREEN_PASSWORD) == "Y"
                     && is_logon();
 
-            if (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
+            if cfg!(all(windows, feature = "bidi-support"))
+                || (password::approve_mode() == ApproveMode::Click && !allow_logon_screen_password)
                 || password::approve_mode() == ApproveMode::Both && !password::has_valid_password()
             {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3276,6 +3294,10 @@ impl Connection<'_> {
                 }
             }
         } else if let Some(message::Union::SwitchSidesResponse(_s)) = msg.union {
+            if cfg!(all(windows, feature = "bidi-support")) {
+                self.send_login_error_before_close("Connection not allowed").await;
+                return false;
+            }
             #[cfg(feature = "flutter")]
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if let Some(lr) = _s.lr.clone().take() {
@@ -4236,6 +4258,9 @@ impl Connection<'_> {
                     }
                 }
                 Some(message::Union::VoiceCallRequest(request)) => {
+                    if cfg!(all(windows, feature = "bidi-support")) {
+                        return true;
+                    }
                     if request.is_connect {
                         self.voice_call_request_timestamp = Some(
                             NonZeroI64::new(request.req_timestamp)
@@ -4841,7 +4866,7 @@ impl Connection<'_> {
     #[cfg(windows)]
     async fn handle_elevation_request(&mut self, para: portable_client::StartPara) {
         let mut err;
-        if !self.keyboard {
+        if cfg!(all(windows, feature = "bidi-support")) || !self.keyboard {
             err = "No permission".to_string();
         } else {
             err = "No need to elevate".to_string();

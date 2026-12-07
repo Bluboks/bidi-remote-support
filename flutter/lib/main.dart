@@ -24,6 +24,7 @@ import 'package:provider/provider.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'common.dart';
+import 'desktop/pages/bidi_support_page.dart';
 import 'consts.dart';
 import 'mobile/pages/home_page.dart';
 import 'mobile/pages/server_page.dart';
@@ -44,6 +45,11 @@ Future<void> main(List<String> args) async {
 
   if (!isDesktop) {
     runMobileApp();
+    return;
+  }
+  if (const bool.fromEnvironment('BIDI_SUPPORT')) {
+    desktopType = DesktopType.main;
+    await runBidiSupport();
     return;
   }
   // main window
